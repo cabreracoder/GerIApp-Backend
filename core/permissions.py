@@ -1,7 +1,6 @@
-
 from django.db.models import Q
 from rest_framework.permissions import BasePermission
-
+from .authentication import N8NApiKeyAuthentication
 
 # Identificadores de roles existentes en GerIApp
 ROL_ADMINISTRADOR = 1

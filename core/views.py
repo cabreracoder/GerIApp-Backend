@@ -16,6 +16,7 @@ from rest_framework import mixins, viewsets
 
 from .models import SolicitudCita
 from .serializers import SolicitudCitaSerializer
+from core.authentication import GeriAppTokenAuthentication
 
 from .asignaciones_vigencia import obtener_cuidador_para_cita
 
@@ -34,7 +35,7 @@ from rest_framework.parsers import (
 #notificaciones de eventos IA estas son las importaciones#
 from rest_framework import viewsets
 from django.utils import timezone
-from django.db import transaction
+from django.db import transaction,IntegrityError
 from zoneinfo import ZoneInfo
 
 from .models import (
@@ -7605,7 +7606,12 @@ class SolicitudCitaViewSet(
 
     serializer_class = SolicitudCitaSerializer
 
-    authentication_classes = [N8NApiKeyAuthentication]
+    # Permite el acceso de n8n y de la aplicación GerIApp.
+    authentication_classes = [
+        N8NApiKeyAuthentication,
+        GeriAppTokenAuthentication
+    ]
+
     permission_classes = [IsAuthenticated]
 
     def get_serializer_class(self):
@@ -7613,6 +7619,46 @@ class SolicitudCitaViewSet(
             return SolicitudCitaActualizacionSerializer
 
         return SolicitudCitaSerializer
+
+    def create(self, request, *args, **kwargs):
+        message_sid = request.data.get('id_mensaje_whatsapp')
+
+        # Comprobar si Twilio ya envió este mismo mensaje.
+        if message_sid:
+            solicitud_existente = self.get_queryset().filter(
+                id_mensaje_whatsapp=message_sid
+            ).first()
+
+            if solicitud_existente:
+                serializer = self.get_serializer(solicitud_existente)
+
+                return Response(
+                    serializer.data,
+                    status=status.HTTP_200_OK
+                )
+
+        # Crear la solicitud evitando duplicados por peticiones simultáneas.
+        try:
+            with transaction.atomic():
+                return super().create(request, *args, **kwargs)
+
+        except IntegrityError:
+            # Si otra petición creó el mismo MessageSid simultáneamente,
+            # recuperar la solicitud que ya existe.
+            if message_sid:
+                solicitud_existente = self.get_queryset().filter(
+                    id_mensaje_whatsapp=message_sid
+                ).first()
+
+                if solicitud_existente:
+                    serializer = self.get_serializer(solicitud_existente)
+
+                    return Response(
+                        serializer.data,
+                        status=status.HTTP_200_OK
+                    )
+
+            raise
 
 
 
@@ -7683,6 +7729,19 @@ class ProcesarRecordatoriosCitaView(APIView):
                     )
 
                     if not recordatorio:
+                        omitidos += 1
+                        continue
+
+                    cita = recordatorio.id_cita
+
+                    if cita.estado != 'Programada':
+                        if recordatorio.estado != 'CANCELADO':
+                            recordatorio.estado = 'CANCELADO'
+                            recordatorio.fecha_procesamiento = None
+                            recordatorio.save(
+                                update_fields=['estado', 'fecha_procesamiento']
+                            )
+
                         omitidos += 1
                         continue
 
@@ -7834,6 +7893,12 @@ class ProcesarRecordatoriosCitaView(APIView):
                         .select_for_update()
                         .get(id_recordatorio=recordatorio_id)
                     )
+                    if (
+                        registro_final.estado != 'EN_PROCESO'
+                        or registro_final.id_cita.estado != 'Programada'
+                    ):
+                        omitidos += 1
+                        continue
 
                     if resultado.get('exito'):
 
@@ -7911,3 +7976,495 @@ class RecordatorioCitaViewSet(
 
     authentication_classes = [N8NApiKeyAuthentication]
     permission_classes = [IsAuthenticated]
+
+
+
+def validar_familiar_whatsapp(datos):
+    """
+    Valida el teléfono del remitente y el documento del paciente.
+    Acepta telefono o telefono_remitente.
+    Normaliza el prefijo internacional colombiano 57.
+    Devuelve (familiar, paciente, error).
+    """
+
+    telefono = str(
+        datos.get('telefono_remitente') or
+        datos.get('telefono') or ''
+    ).strip()
+
+    telefono = re.sub(r'\D', '', telefono)
+
+    # Normalizar número colombiano: 57 + 10 dígitos.
+    if len(telefono) == 12 and telefono.startswith('57'):
+        telefono = telefono[2:]
+
+    numero_documento = str(
+        datos.get('numero_documento_paciente', '')
+    ).strip()
+
+    if not re.fullmatch(r'\d{10}', telefono):
+        return None, None, Response(
+            {'error': 'El teléfono debe contener 10 dígitos colombianos.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not numero_documento:
+        return None, None, Response(
+            {'error': 'Debes proporcionar el documento del paciente.'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    familiares = list(
+        FamiliarResponsable.objects.filter(
+            Q(telefono_uno=telefono) |
+            Q(telefono_dos=telefono),
+            id_paciente__estado=True,
+            id_paciente__numero_documento=numero_documento
+        ).select_related('id_paciente').distinct()
+    )
+
+    if not familiares:
+        return None, None, Response(
+            {
+                'error': (
+                    'No fue posible validar el teléfono y el '
+                    'documento del paciente.'
+                )
+            },
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    if len(familiares) > 1:
+        return None, None, Response(
+            {
+                'error': (
+                    'Existen varios registros familiares asociados '
+                    'a este teléfono y paciente. Se requiere '
+                    'validación adicional.'
+                )
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    familiar = familiares[0]
+    paciente = familiar.id_paciente
+
+    return familiar, paciente, None
+
+
+def validar_familiar_whatsapp(datos):
+    """
+    Valida el teléfono del remitente y el documento del paciente.
+    Devuelve (familiar, paciente, error).
+    """
+
+    telefono = str(
+        datos.get('telefono_remitente') or
+        datos.get('telefono') or ''
+    ).strip()
+
+    # Eliminar caracteres que no sean números.
+    telefono = re.sub(r'\D', '', telefono)
+
+    # Eliminar el prefijo internacional colombiano 57.
+    if len(telefono) == 12 and telefono.startswith('57'):
+        telefono = telefono[2:]
+        
+    numero_documento = str(
+        datos.get('numero_documento_paciente', '')
+    ).strip()
+
+    if not re.fullmatch(r'\d{10}', telefono):
+        return None, None, Response(
+            {
+                'error': 'El teléfono debe contener 10 dígitos.'
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not numero_documento:
+        return None, None, Response(
+            {
+                'error': 'Debes proporcionar el documento del paciente.'
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    familiares = list(
+        FamiliarResponsable.objects.filter(
+            Q(telefono_uno=telefono) |
+            Q(telefono_dos=telefono),
+            id_paciente__estado=True,
+            id_paciente__numero_documento=numero_documento
+        ).select_related(
+            'id_paciente'
+        ).distinct()
+    )
+
+    if not familiares:
+        return None, None, Response(
+            {
+                'error': (
+                    'No fue posible validar el teléfono y el '
+                    'documento del paciente.'
+                )
+            },
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    if len(familiares) > 1:
+        return None, None, Response(
+            {
+                'error': (
+                    'Existen varios registros familiares asociados '
+                    'a este teléfono y paciente. Se requiere '
+                    'validación adicional.'
+                )
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    familiar = familiares[0]
+    paciente = familiar.id_paciente
+
+    return familiar, paciente, None
+
+
+class ValidarFamiliarWhatsAppView(APIView):
+
+    authentication_classes = [N8NApiKeyAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+
+        familiar, paciente, error = validar_familiar_whatsapp(
+            request.data
+        )
+
+        # Si la validación falla, devolver el error correspondiente.
+        if error:
+            return error
+
+        return Response(
+            {
+                'valido': True,
+                'mensaje': 'Identidad validada correctamente.',
+                'id_paciente': paciente.id_paciente,
+                'id_familiar_responsable': (
+                    familiar.id_familiar_responsable
+                ),
+                'nombre_paciente': (
+                    f'{paciente.nombre} {paciente.apellido}'
+                ).strip()
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+
+
+class ConsultarCitasWhatsAppView(APIView):
+
+    authentication_classes = [N8NApiKeyAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+
+        # Validar el teléfono del familiar y el documento del paciente.
+        familiar, paciente, error = validar_familiar_whatsapp(
+            request.data
+        )
+
+        # Si la validación falla, devolver el error.
+        if error:
+            return error
+
+        # Consultar únicamente las citas programadas
+        # que pertenecen al paciente validado.
+        citas = Citas.objects.filter(
+            id_paciente_id=paciente.id_paciente,
+            estado='Programada'
+        ).order_by('fecha', 'hora')
+
+        # Preparar los datos de las citas.
+        resultado = list(
+            citas.values(
+                'id_cita',
+                'fecha',
+                'hora',
+                'lugar',
+                'motivo',
+                'estado'
+            )
+        )
+
+        # Devolver las citas encontradas.
+        return Response(
+            {
+                'mensaje': 'Citas consultadas correctamente.',
+                'paciente': (
+                    f'{paciente.nombre} {paciente.apellido}'
+                ).strip(),
+                'total_citas': len(resultado),
+                'citas': resultado
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+
+
+class ActualizarCitaWhatsAppView(APIView):
+
+    authentication_classes = [N8NApiKeyAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, id_cita):
+
+        campos_permitidos = {'telefono', 'numero_documento_paciente',
+                             'fecha', 'hora'}
+
+        campos_recibidos = set(request.data.keys())
+
+        if not campos_recibidos.issubset(campos_permitidos):
+            return Response(
+                {
+                    'error': (
+                        'Solo puedes modificar la fecha y la hora '
+                        'de la cita.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not {'telefono', 'numero_documento_paciente', 'fecha', 'hora'}.issubset(
+            campos_recibidos
+        ):
+            return Response(
+                {
+                    'error': (
+                        'Debes proporcionar el teléfono, documento '
+                        'del paciente, fecha y hora.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        familiar, paciente, error = validar_familiar_whatsapp(
+            request.data
+        )
+
+        if error:
+            return error
+
+        fecha = request.data.get('fecha')
+        hora = request.data.get('hora')
+
+        try:
+            fecha_cita = datetime.strptime(
+                str(fecha), '%Y-%m-%d'
+            ).date()
+
+            hora_cita = datetime.strptime(
+                str(hora), '%H:%M'
+            ).time()
+
+        except (ValueError, TypeError):
+            return Response(
+                {
+                    'error': (
+                        'La fecha debe tener formato YYYY-MM-DD '
+                        'y la hora formato HH:MM.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        fecha_hora = timezone.make_aware(
+            datetime.combine(fecha_cita, hora_cita),
+            timezone.get_current_timezone()
+        )
+
+        if fecha_hora <= timezone.now():
+            return Response(
+                {'error': 'La nueva fecha y hora deben ser futuras.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            with transaction.atomic():
+
+                cita = Citas.objects.select_for_update().get(
+                    id_cita=id_cita,
+                    id_paciente_id=paciente.id_paciente
+                )
+
+                if cita.estado != 'Programada':
+                    return Response(
+                        {
+                            'error': (
+                                'Solo se pueden modificar citas '
+                                'que estén programadas.'
+                            )
+                        },
+                        status=status.HTTP_409_CONFLICT
+                    )
+
+                recordatorio = (
+                    RecordatorioCita.objects
+                    .select_for_update()
+                    .filter(id_cita_id=cita.id_cita)
+                    .first()
+                )
+
+                if (
+                    recordatorio
+                    and recordatorio.estado == 'EN_PROCESO'
+                ):
+                    return Response(
+                        {
+                            'error': (
+                                'El recordatorio se está procesando. '
+                                'Intenta modificar la cita nuevamente '
+                                'en unos minutos.'
+                            )
+                        },
+                        status=status.HTTP_409_CONFLICT
+                    )
+
+                cita.fecha = fecha_cita.strftime('%Y-%m-%d')
+                cita.hora = hora_cita.strftime('%H:%M')
+
+                cita.save(update_fields=['fecha', 'hora'])
+
+                
+                fecha_programada = fecha_hora - timedelta(hours=2)
+
+                if recordatorio:
+                    recordatorio.fecha_programada = fecha_programada
+                    recordatorio.estado = 'PENDIENTE'
+                    recordatorio.fecha_envio = None
+                    recordatorio.fecha_procesamiento = None
+                    recordatorio.ultimo_error = None
+
+                    recordatorio.save(
+                        update_fields=[
+                            'fecha_programada',
+                            'estado',
+                            'fecha_envio',
+                            'fecha_procesamiento',
+                            'ultimo_error'
+                        ]
+                    )
+                else:
+                    RecordatorioCita.objects.create(
+                        id_cita=cita,
+                        fecha_programada=fecha_programada,
+                        estado='PENDIENTE'
+                    )
+
+
+        except Citas.DoesNotExist:
+            return Response(
+                {'error': 'No se encontró la cita para este paciente.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        return Response(
+            {
+                'mensaje': 'La cita fue actualizada correctamente.',
+                'cita': {
+                    'id_cita': cita.id_cita,
+                    'fecha': cita.fecha,
+                    'hora': cita.hora,
+                    'estado': cita.estado
+                }
+            },
+            status=status.HTTP_200_OK
+        )
+
+
+
+class CancelarCitaWhatsAppView(APIView):
+
+    authentication_classes = [N8NApiKeyAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, id_cita):
+
+        familiar, paciente, error = validar_familiar_whatsapp(
+            request.data
+        )
+
+        if error:
+            return error
+
+        try:
+            with transaction.atomic():
+
+                cita = Citas.objects.select_for_update().get(
+                    id_cita=id_cita,
+                    id_paciente_id=paciente.id_paciente
+                )
+
+                if cita.estado != 'Programada':
+                    return Response(
+                        {
+                            'error': (
+                                'Esta cita no se encuentra programada '
+                                'y no puede cancelarse.'
+                            )
+                        },
+                        status=status.HTTP_409_CONFLICT
+                    )
+
+                recordatorio = (
+                    RecordatorioCita.objects
+                    .select_for_update()
+                    .filter(id_cita_id=cita.id_cita)
+                    .first()
+                )
+
+                if (
+                    recordatorio
+                    and recordatorio.estado == 'EN_PROCESO'
+                ):
+                    return Response(
+                        {
+                            'error': (
+                                'El recordatorio se está procesando. '
+                                'Intenta cancelar la cita nuevamente '
+                                'en unos minutos.'
+                            )
+                        },
+                        status=status.HTTP_409_CONFLICT
+                    )
+
+                cita.estado = 'Cancelada'
+                cita.save(update_fields=['estado'])
+
+                if recordatorio:
+                    recordatorio.estado = 'CANCELADO'
+                    recordatorio.fecha_procesamiento = None
+
+                    recordatorio.save(
+                        update_fields=[
+                            'estado',
+                            'fecha_procesamiento'
+                        ]
+                    )
+
+        except Citas.DoesNotExist:
+            return Response(
+                {'error': 'No se encontró la cita para este paciente.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        return Response(
+            {
+                'mensaje': 'La cita fue cancelada correctamente.',
+                'id_cita': cita.id_cita,
+                'estado': cita.estado
+            },
+            status=status.HTTP_200_OK
+        )

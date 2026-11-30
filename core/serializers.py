@@ -1,5 +1,6 @@
 import math
 import re
+from django.db.models import Q
 
 from django.core.serializers import python
 from rest_framework import serializers
@@ -1220,13 +1221,33 @@ class CambiarContrasenaSerializer(serializers.Serializer):
 
         return data
 
+
 class SolicitudCitaSerializer(serializers.ModelSerializer):
+
+    # Número desde el cual el familiar escribe por WhatsApp.
+    telefono_remitente = serializers.RegexField(
+    regex=r'^(?:57)?\d{10}$',
+    write_only=True,
+    error_messages={
+        'invalid': 'El teléfono debe contener 10 dígitos colombianos.'
+    }
+)
+
+    # Documento del paciente que el familiar desea validar.
+    numero_documento_paciente = serializers.CharField(
+        write_only=True,
+        trim_whitespace=True,
+        allow_blank=False
+    )
 
     class Meta:
         model = SolicitudCita
         fields = '__all__'
+
         read_only_fields = [
             'id_solicitud',
+            'id_paciente',
+            'id_familiar_responsable',
             'estado',
             'fecha_creacion',
             'fecha_actualizacion',
@@ -1234,22 +1255,70 @@ class SolicitudCitaSerializer(serializers.ModelSerializer):
             'id_cita',
         ]
 
-    def validate(self, attrs):
-        paciente = attrs.get('id_paciente')
-        familiar = attrs.get('id_familiar_responsable')
+        extra_kwargs = {
+            'id_mensaje_whatsapp': {
+                'required': True,
+                'allow_null': False,
+                'allow_blank': False,
+            }
+        }
 
-        if paciente and familiar:
-            if familiar.id_paciente_id != paciente.id_paciente:
-                raise serializers.ValidationError({
-                    'id_familiar_responsable': (
-                        'El familiar responsable no está '
-                        'relacionado con el paciente seleccionado.'
-                    )
-                })
+    def validate(self, attrs):
+        documento = attrs.get('numero_documento_paciente', '').strip()
+        telefono = str(attrs.get('telefono_remitente') or '').strip()
+
+        telefono = re.sub(r'\D', '', telefono)
+
+        if len(telefono) == 12 and telefono.startswith('57'):
+            telefono = telefono[2:]
+
+        attrs['telefono_remitente'] = telefono    
+
+        # Buscar el familiar por teléfono y verificar la cédula
+        # del paciente relacionado con ese familiar.
+        familiares = FamiliarResponsable.objects.filter(
+            Q(telefono_uno=telefono) |
+            Q(telefono_dos=telefono),
+            id_paciente__numero_documento=documento,
+            id_paciente__estado=True
+        ).select_related(
+            'id_paciente'
+        ).distinct()
+
+        cantidad = familiares.count()
+
+        if cantidad == 0:
+            raise serializers.ValidationError({
+                'verificacion': (
+                    'No fue posible validar los datos. '
+                    'Verifica el número de WhatsApp y el documento '
+                    'del paciente, o comunícate con la fundación.'
+                )
+            })
+
+        if cantidad > 1:
+            raise serializers.ValidationError({
+                'verificacion': (
+                    'Los datos están asociados a varios registros. '
+                    'Se requiere una verificación adicional '
+                    'con la fundación.'
+                )
+            })
+
+        familiar = familiares.first()
+
+        # La relación se obtiene directamente de la base de datos.
+        # No se confía en los identificadores enviados por n8n.
+        attrs['id_familiar_responsable'] = familiar
+        attrs['id_paciente'] = familiar.id_paciente
 
         return attrs
-    
+
     def create(self, validated_data):
+        # Estos campos solo se utilizan para validar la identidad.
+        validated_data.pop('telefono_remitente', None)
+        validated_data.pop('numero_documento_paciente', None)
+
         ahora = timezone.now()
 
         validated_data['fecha_creacion'] = ahora
@@ -1257,19 +1326,24 @@ class SolicitudCitaSerializer(serializers.ModelSerializer):
 
         return super().create(validated_data)
 
-class SolicitudCitaActualizacionSerializer(serializers.ModelSerializer):
+
+
+class SolicitudCitaActualizacionSerializer(
+    serializers.ModelSerializer
+):
 
     class Meta:
         model = SolicitudCita
         fields = [
             'estado',
             'observaciones',
-            'resultado_automatizacion',
         ]
 
     def validate_estado(self, value):
+
         estados_validos = [
-            estado[0] for estado in SolicitudCita.ESTADOS
+            estado[0]
+            for estado in SolicitudCita.ESTADOS
         ]
 
         if value not in estados_validos:
@@ -1280,9 +1354,11 @@ class SolicitudCitaActualizacionSerializer(serializers.ModelSerializer):
         return value
 
     def update(self, instance, validated_data):
+
         validated_data['fecha_actualizacion'] = timezone.now()
 
         return super().update(instance, validated_data)
+
 
 class RecordatorioCitaSerializer(serializers.ModelSerializer):
 

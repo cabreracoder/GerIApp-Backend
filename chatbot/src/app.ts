@@ -206,6 +206,12 @@ const main = async () => {
         version: 'v25.0'
     })
 
+    console.log('Configuración del proveedor Meta:', {
+    jwtToken: Boolean(process.env.jwtToken),
+    numberId: Boolean(process.env.numberId),
+    verifyToken: Boolean(process.env.verifyToken)
+    })
+
     // Crear base de datos en memoria.
     const adapterDB = new Database()
 

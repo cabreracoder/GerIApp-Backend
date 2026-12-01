@@ -1,4 +1,12 @@
-import { createBot, createProvider, createFlow, addKeyword, EVENTS } from '@builderbot/bot'
+
+import {
+    createBot,
+    createProvider,
+    createFlow,
+    addKeyword,
+    EVENTS
+} from '@builderbot/bot'
+
 import { MemoryDB as Database } from '@builderbot/bot'
 import { MetaProvider as Provider } from '@builderbot/provider-meta'
 import dotenv from 'dotenv'
@@ -10,16 +18,15 @@ const PORT = Number(process.env.PORT ?? 3008)
 const WEBHOOK_N8N = process.env.BUILDERBOT_N8N_WEBHOOK_URL
 const API_KEY_N8N = process.env.BUILDERBOT_N8N_API_KEY
 
-
 /**
- * Envía el mensaje recibido a n8n y devuelve la respuesta al familiar.
+ * Envía el mensaje recibido a n8n
+ * y devuelve la respuesta al familiar.
  */
 const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
     try {
         if (!WEBHOOK_N8N || !API_KEY_N8N) {
             throw new Error('Faltan las variables de conexión con n8n.')
         }
-        
 
         const tipo = String(ctx.type || ctx.contentType || 'text')
 
@@ -32,16 +39,48 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
 
         const payload = {
             telefono_remitente: String(ctx.from || ''),
+
             mensaje: tipo === 'text'
                 ? String(ctx.body || '')
-                : String(ctx.caption || ctx.raw?.image?.caption || ctx.raw?.document?.caption || ''),
+                : String(
+                    ctx.caption ||
+                    ctx.raw?.image?.caption ||
+                    ctx.raw?.document?.caption ||
+                    ''
+                ),
+
             tipo_mensaje: tipo,
             url_media: urlMedia,
-            message_id: String(ctx.message_id || ctx.messageId || ctx.raw?.id || ''),
-            timestamp: String(ctx.timestamp || ctx.raw?.timestamp || ''),
-            nombre_archivo: ctx.fileData?.filename || ctx.raw?.document?.filename || null,
-            mime_type: ctx.fileData?.mime_type || ctx.raw?.image?.mime_type || ctx.raw?.document?.mime_type || null,
-            media_id: ctx.fileData?.id || ctx.raw?.image?.id || ctx.raw?.document?.id || null
+
+            message_id: String(
+                ctx.message_id ||
+                ctx.messageId ||
+                ctx.raw?.id ||
+                ''
+            ),
+
+            timestamp: String(
+                ctx.timestamp ||
+                ctx.raw?.timestamp ||
+                ''
+            ),
+
+            nombre_archivo:
+                ctx.fileData?.filename ||
+                ctx.raw?.document?.filename ||
+                null,
+
+            mime_type:
+                ctx.fileData?.mime_type ||
+                ctx.raw?.image?.mime_type ||
+                ctx.raw?.document?.mime_type ||
+                null,
+
+            media_id:
+                ctx.fileData?.id ||
+                ctx.raw?.image?.id ||
+                ctx.raw?.document?.id ||
+                null
         }
 
         if (!payload.telefono_remitente || !payload.message_id) {
@@ -57,18 +96,23 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
 
         const response = await fetch(WEBHOOK_N8N, {
             method: 'POST',
+
             headers: {
                 'Content-Type': 'application/json',
                 'X-BUILDERBOT-API-KEY': API_KEY_N8N
             },
+
             body: JSON.stringify(payload),
+
             signal: AbortSignal.timeout(60000)
         })
 
         const responseText = await response.text()
 
         if (!response.ok) {
-            throw new Error(`n8n respondió HTTP ${response.status}: ${responseText}`)
+            throw new Error(
+                `n8n respondió HTTP ${response.status}: ${responseText}`
+            )
         }
 
         let resultado: any
@@ -89,8 +133,14 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
         if (mensajeRespuesta) {
             await flowDynamic(String(mensajeRespuesta))
         } else {
-            console.error('n8n no devolvió una propiedad de respuesta reconocida:', resultado)
-            await flowDynamic('Tu solicitud fue recibida, pero no pudimos obtener una respuesta. Inténtalo nuevamente.')
+            console.error(
+                'n8n no devolvió una propiedad de respuesta reconocida:',
+                resultado
+            )
+
+            await flowDynamic(
+                'Tu solicitud fue recibida, pero no pudimos obtener una respuesta. Inténtalo nuevamente.'
+            )
         }
 
     } catch (error) {
@@ -103,35 +153,43 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
 }
 
 /**
- * Mensajes de texto que no coincidan con otros flujos.
+ * Flujo para mensajes de texto.
  */
 const welcomeFlow = addKeyword<Provider, Database>(EVENTS.WELCOME)
     .addAction(enviarMensajeAN8N)
 
 /**
- * Imágenes y videos recibidos.
+ * Flujo para imágenes y videos.
  */
 const mediaFlow = addKeyword<Provider, Database>(EVENTS.MEDIA)
     .addAction(enviarMensajeAN8N)
 
 /**
- * Documentos recibidos, como PDF.
+ * Flujo para documentos, como PDF.
  */
 const documentFlow = addKeyword<Provider, Database>(EVENTS.DOCUMENT)
     .addAction(enviarMensajeAN8N)
 
+/**
+ * Inicialización principal de BuilderBot.
+ */
 const main = async () => {
 
+    // Validar variables de conexión con n8n.
     if (!WEBHOOK_N8N || !API_KEY_N8N) {
-        throw new Error('Configura BUILDERBOT_N8N_WEBHOOK_URL y BUILDERBOT_N8N_API_KEY en el .env.')
+        throw new Error(
+            'Configura BUILDERBOT_N8N_WEBHOOK_URL y BUILDERBOT_N8N_API_KEY en el .env.'
+        )
     }
 
+    // Crear flujos.
     const adapterFlow = createFlow([
         welcomeFlow,
         mediaFlow,
         documentFlow
     ])
 
+    // Verificar variables de entorno.
     console.log('Variables de WhatsApp:', {
         token: Boolean(process.env.jwtToken),
         numberId: Boolean(process.env.numberId),
@@ -140,6 +198,7 @@ const main = async () => {
         apiKeyN8N: Boolean(API_KEY_N8N)
     })
 
+    // Crear proveedor de WhatsApp.
     const adapterProvider = createProvider(Provider, {
         jwtToken: process.env.jwtToken,
         numberId: process.env.numberId,
@@ -147,92 +206,196 @@ const main = async () => {
         version: 'v25.0'
     })
 
+    // Crear base de datos en memoria.
     const adapterDB = new Database()
 
+    // Inicializar bot.
     const { handleCtx, httpServer } = await createBot({
         flow: adapterFlow,
         provider: adapterProvider,
         database: adapterDB
     })
 
-    
-    // Enviar mensajes desde otros servicios.
+    // -----------------------------------------
+    // ENVIAR MENSAJES DESDE OTROS SERVICIOS
+    // -----------------------------------------
+
     adapterProvider.server.post(
         '/v1/messages',
         handleCtx(async (bot, req, res) => {
+
             if (!bot) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
-                return res.end(JSON.stringify({ status: 'error', message: 'Bot no disponible' }))
+                res.writeHead(503, {
+                    'Content-Type': 'application/json'
+                })
+
+                return res.end(JSON.stringify({
+                    status: 'error',
+                    message: 'Bot no disponible'
+                }))
             }
 
             const { number, message, urlMedia } = req.body
-            await bot.sendMessage(number, message, { media: urlMedia ?? null })
+
+            await bot.sendMessage(
+                number,
+                message,
+                { media: urlMedia ?? null }
+            )
+
             return res.end('sended')
         })
     )
 
-    // Activar flujo de registro.
+    // -----------------------------------------
+    // ACTIVAR FLUJO DE REGISTRO
+    // -----------------------------------------
+
     adapterProvider.server.post(
         '/v1/register',
         handleCtx(async (bot, req, res) => {
+
             if (!bot) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
-                return res.end(JSON.stringify({ status: 'error', message: 'Bot no disponible' }))
+                res.writeHead(503, {
+                    'Content-Type': 'application/json'
+                })
+
+                return res.end(JSON.stringify({
+                    status: 'error',
+                    message: 'Bot no disponible'
+                }))
             }
 
             const { number, name } = req.body
-            await bot.dispatch('REGISTER_FLOW', { from: number, name })
+
+            await bot.dispatch('REGISTER_FLOW', {
+                from: number,
+                name
+            })
+
             return res.end('trigger')
         })
     )
 
-    // Activar flujo de muestras.
+    // -----------------------------------------
+    // ACTIVAR FLUJO DE MUESTRAS
+    // -----------------------------------------
+
     adapterProvider.server.post(
         '/v1/samples',
         handleCtx(async (bot, req, res) => {
+
             if (!bot) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
-                return res.end(JSON.stringify({ status: 'error', message: 'Bot no disponible' }))
+                res.writeHead(503, {
+                    'Content-Type': 'application/json'
+                })
+
+                return res.end(JSON.stringify({
+                    status: 'error',
+                    message: 'Bot no disponible'
+                }))
             }
 
             const { number, name } = req.body
-            await bot.dispatch('SAMPLES', { from: number, name })
+
+            await bot.dispatch('SAMPLES', {
+                from: number,
+                name
+            })
+
             return res.end('trigger')
         })
     )
 
-    // Administrar lista negra.
+    // -----------------------------------------
+    // ADMINISTRAR LISTA NEGRA
+    // -----------------------------------------
+
     adapterProvider.server.post(
         '/v1/blacklist',
         handleCtx(async (bot, req, res) => {
+
             if (!bot) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
-                return res.end(JSON.stringify({ status: 'error', message: 'Bot no disponible' }))
+                res.writeHead(503, {
+                    'Content-Type': 'application/json'
+                })
+
+                return res.end(JSON.stringify({
+                    status: 'error',
+                    message: 'Bot no disponible'
+                }))
             }
 
             const { number, intent } = req.body
 
-            if (intent === 'remove') bot.blacklist.remove(number)
-            if (intent === 'add') bot.blacklist.add(number)
+            if (intent === 'remove') {
+                bot.blacklist.remove(number)
+            }
 
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            return res.end(JSON.stringify({ status: 'ok', number, intent }))
+            if (intent === 'add') {
+                bot.blacklist.add(number)
+            }
+
+            res.writeHead(200, {
+                'Content-Type': 'application/json'
+            })
+
+            return res.end(JSON.stringify({
+                status: 'ok',
+                number,
+                intent
+            }))
         })
     )
 
-    // Consultar lista negra.
+    // -----------------------------------------
+    // CONSULTAR LISTA NEGRA
+    // -----------------------------------------
+
     adapterProvider.server.get(
         '/v1/blacklist/list',
         handleCtx(async (bot, req, res) => {
+
             if (!bot) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
-                return res.end(JSON.stringify({ status: 'error', message: 'Bot no disponible' }))
+                res.writeHead(503, {
+                    'Content-Type': 'application/json'
+                })
+
+                return res.end(JSON.stringify({
+                    status: 'error',
+                    message: 'Bot no disponible'
+                }))
             }
 
             const blacklist = bot.blacklist.getList()
 
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            return res.end(JSON.stringify({ status: 'ok', blacklist }))
+            res.writeHead(200, {
+                'Content-Type': 'application/json'
+            })
+
+            return res.end(JSON.stringify({
+                status: 'ok',
+                blacklist
+            }))
         })
     )
+
+    // -----------------------------------------
+    // INICIAR SERVIDOR HTTP
+    // -----------------------------------------
+
+    console.log(`Iniciando servidor BuilderBot en puerto ${PORT}...`)
+
+    httpServer(PORT)
+
+    console.log(`Servidor BuilderBot iniciado en puerto ${PORT}`)
 }
+
+// -----------------------------------------
+// EJECUTAR APLICACIÓN
+// -----------------------------------------
+
+main().catch(error => {
+    console.error('Error iniciando BuilderBot:', error)
+    process.exit(1)
+}) 

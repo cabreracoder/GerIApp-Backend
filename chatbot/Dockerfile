@@ -1,40 +1,45 @@
-# Image size ~ 400MB
-FROM node:21-alpine3.18 as builder
+# Etapa 1: Construcción de BuilderBot
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
-ENV PNPM_HOME=/usr/local/bin
+# Dependencias necesarias para compilar módulos nativos
+RUN apk add --no-cache python3 make g++ git
 
+# Copiar archivos de dependencias
+COPY package.json package-lock.json ./
+
+# Instalar dependencias con npm
+RUN npm ci
+
+# Copiar el código fuente
 COPY . .
 
-COPY package*.json *-lock.yaml ./
+# Compilar TypeScript y generar dist
+RUN npm run build
 
-RUN apk add --no-cache --virtual .gyp \
-        python3 \
-        make \
-        g++ \
-    && apk add --no-cache git \
-    && pnpm install && pnpm run build \
-    && apk del .gyp
 
-FROM node:21-alpine3.18 as deploy
+# Etapa 2: Imagen de producción
+FROM node:22-alpine AS deploy
 
 WORKDIR /app
 
-ARG PORT
-ENV PORT $PORT
-EXPOSE $PORT
+ENV NODE_ENV=production
 
-COPY --from=builder /app/assets ./assets
+# Copiar archivos necesarios
+COPY package.json package-lock.json ./
+
+# Instalar únicamente dependencias de producción
+RUN npm ci --omit=dev
+
+# Copiar archivos generados
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/*.json /app/*-lock.yaml ./
+COPY --from=builder /app/assets ./assets
 
-RUN corepack enable && corepack prepare pnpm@latest --activate 
-ENV PNPM_HOME=/usr/local/bin
+# Puerto proporcionado por Railway
+ENV PORT=3008
 
-RUN npm cache clean --force && pnpm install --production --ignore-scripts \
-    && addgroup -g 1001 -S nodejs && adduser -S -u 1001 nodejs \
-    && rm -rf $PNPM_HOME/.npm $PNPM_HOME/.node-gyp
+EXPOSE 3008
 
+# Iniciar BuilderBot
 CMD ["npm", "start"]

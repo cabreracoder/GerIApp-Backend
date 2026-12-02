@@ -7641,11 +7641,12 @@ class SolicitudCitaViewSet(
                 # Evitar duplicar una solicitud por reintentos de WhatsApp
                 if message_sid:
                     solicitud_existente = (
-                        self.get_queryset()
+                        SolicitudCita.objects
                         .select_for_update()
                         .filter(id_mensaje_whatsapp=message_sid)
                         .first()
                     )
+
 
                     if solicitud_existente:
                         if solicitud_existente.id_cita:

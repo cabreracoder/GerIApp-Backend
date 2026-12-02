@@ -145,6 +145,15 @@ from .views import (
 )
 
 
+# ==============================
+# N8N WHATSAPP
+# ==============================
+from .views import (
+    ValidarFamiliarWhatsAppView,
+    ConsultarCitasWhatsAppView,
+    ActualizarCitaWhatsAppView,
+    CancelarCitaWhatsAppView
+)
 
 # ==============================
 # IA - Habitaciones y cámaras
@@ -315,6 +324,30 @@ urlpatterns = [
     consultar_estado_rostro,
     name='consultar_estado_rostro'
     ),
+
+    #WHATSAPP
+
+    path(
+        'whatsapp/validar-familiar/',
+        ValidarFamiliarWhatsAppView.as_view(),
+        name='whatsapp-validar-familiar'
+    ),
+    path(
+        'whatsapp/consultar-citas/',
+        ConsultarCitasWhatsAppView.as_view(),
+        name='whatsapp-consultar-citas'
+    ),
+    path(
+        'whatsapp/citas/<str:id_cita>/',
+        ActualizarCitaWhatsAppView.as_view(),
+        name='whatsapp-actualizar-cita'
+    ),
+    path(
+        'whatsapp/citas/<str:id_cita>/cancelar/',
+        CancelarCitaWhatsAppView.as_view(),
+        name='whatsapp-cancelar-cita'
+    ),
+
 
     # Login mediante reconocimiento facial
     path(

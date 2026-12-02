@@ -400,9 +400,9 @@ class GrupoMedicacion(models.Model):
 class HistoriaClinicas(models.Model):
     id_historia_clinica = models.AutoField(primary_key=True)
     fecha_apertura = models.DateTimeField()
-    antecedentes = models.CharField(max_length=200)
-    alergias = models.CharField()
-    observaciones = models.CharField()
+    antecedentes = models.TextField(blank=True, default='')
+    alergias = models.TextField(blank=True, default='')
+    observaciones = models.TextField(blank=True, default='')
     estado = models.BooleanField()
     id_paciente = models.ForeignKey('Pacientes', models.DO_NOTHING, db_column='id_paciente', blank=True, null=True)
     rangos_vitales_json = models.JSONField(null=True, blank=True)
@@ -1255,6 +1255,59 @@ class SolicitudCita(models.Model):
 
     especialidad = models.CharField(
         max_length=150
+    )
+
+    # Información de la cita ya asignada por la EPS.
+    numero_cita_eps = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True
+    )
+
+    paciente_nombre = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    fecha = models.DateField(
+        blank=True,
+        null=True
+    )
+
+    hora = models.TimeField(
+        blank=True,
+        null=True
+    )
+
+    ips = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    direccion = models.CharField(
+        max_length=250,
+        blank=True,
+        null=True
+    )
+
+    consultorio = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True
+    )
+
+    profesional = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    tipo_atencion = models.CharField(
+        max_length=150,
+        blank=True,
+        null=True
     )
 
     motivo = models.TextField(

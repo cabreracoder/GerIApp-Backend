@@ -86,7 +86,7 @@ MODELO_YOLO = "yolo11n-pose.pt"
 
 # Máximo de veces por segundo que se intenta procesar YOLO
 # para cada cámara. Aumentamos de 10 a 12.
-FPS_YOLO = 12
+FPS_YOLO = 8
 
 # Resolución utilizada para la inferencia de YOLO.
 # Reducimos de 640 a 512 para intentar mejorar la velocidad.
@@ -1540,6 +1540,7 @@ def actualizar_identidad_facial(nombre, frame):
 
     estado = estados[nombre]
     config = CAMARAS_CONFIG[nombre]
+    inicio_ciclo = time.perf_counter()
     ahora = time.time()
 
     # Contadores independientes para validar cada identidad.
@@ -2293,6 +2294,8 @@ bloqueo_livekit = threading.Lock()
 
 def procesar_camara(nombre, modelo):
 
+    inicio_ciclo = time.perf_counter()
+
     estado = estados[nombre]
     ahora = time.time()
 
@@ -2312,7 +2315,6 @@ def procesar_camara(nombre, modelo):
 
         frame = estado["frame"].copy()
 
-    
     # ==================================================
     # MEDIR RECONOCIMIENTO FACIAL
     # ==================================================
@@ -2366,7 +2368,6 @@ def procesar_camara(nombre, modelo):
         )
 
         return
-
 
     # ==================================================
     # VALIDAR DETECCIONES
@@ -2429,6 +2430,7 @@ def procesar_camara(nombre, modelo):
             and tiempo_rostro > 0
             and ahora - tiempo_rostro <= 2.0
         )
+
         print(
             f"[{nombre}] PACIENTE: {id_paciente} | "
             f"ROSTRO RECIENTE: {rostro_reciente} | "
@@ -2542,6 +2544,7 @@ def procesar_camara(nombre, modelo):
             )
 
             if cuerpo_validado:
+
                 print(
                     f"[{nombre}] PACIENTE {id_paciente} | "
                     f"CUERPO VÁLIDO: {cuerpo_valido(puntos, confianzas)} | "
@@ -2612,6 +2615,7 @@ def procesar_camara(nombre, modelo):
             ):
 
                 estado_paciente["bbox_cuerpo_paciente"] = None
+
                 estado_paciente[
                     "ultima_deteccion_cuerpo_paciente"
                 ] = 0.0
@@ -2691,6 +2695,7 @@ def procesar_camara(nombre, modelo):
         # MENSAJES SIMPLES SOBRE EL VIDEO (SOLO VISUAL)
         # Se conserva intacta la lógica de reconocimiento y detección.
         # --------------------------------------------------
+
         texto_postura = (
             postura_detectada if cuerpo_validado else "SIN PERSONA"
         )
@@ -2705,9 +2710,12 @@ def procesar_camara(nombre, modelo):
         y_texto = 95 + (indice_visual * 95)
 
         for numero_linea, linea in enumerate(lineas_paciente):
+
             color_linea = color
+
             if "ALERTA" in linea and "SIN ALERTA" not in linea:
                 color_linea = (0, 0, 255)
+
             elif "SIN ALERTA" in linea:
                 color_linea = (0, 255, 0)
 
@@ -2751,7 +2759,6 @@ def procesar_camara(nombre, modelo):
                 estado_paciente["metodo_asociacion_cuerpo"] = (
                     "SIN DETECCIONES YOLO"
                 )
-
 
     # ==================================================
     # CONTROL DE AUSENCIA INDIVIDUAL POR PACIENTE
@@ -2837,7 +2844,7 @@ def procesar_camara(nombre, modelo):
                 ),
                 id_paciente=id_paciente
             )
-            
+
     # ==================================================
     # INFORMACIÓN GENERAL DE LA CÁMARA
     # ==================================================
@@ -2872,7 +2879,6 @@ def procesar_camara(nombre, modelo):
     # ==================================================
 
     with estado["frame_lock"]:
-
         estado["frame_mostrar"] = frame_mostrar.copy()
 
     # ==================================================
@@ -2887,9 +2893,20 @@ def procesar_camara(nombre, modelo):
                 frame_mostrar,
             )
 
+    # ==================================================
+    # MEDIR TIEMPO TOTAL DEL CICLO
+    # ==================================================
+
+    tiempo_total = (
+        time.perf_counter() - inicio_ciclo
+    ) * 1000
+
+    print(
+        f"[CICLO] {nombre} | TOTAL: {tiempo_total:.1f} ms"
+    )
+
     # Las ventanas OpenCV se actualizan desde el hilo principal.
     # Este hilo solo publica el fotograma procesado en el estado.
-
 
 def hilo_procesamiento_camara(nombre, modelo):
     """Procesa continuamente la cámara indicada en un hilo independiente."""

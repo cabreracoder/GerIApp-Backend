@@ -11,7 +11,7 @@ import time
 # CONFIGURACIÓN
 # ----------------------------------------------------
 
-URL_RECEPTOR = "https://vd45r1h16evzi4-8000.proxy.runpod.net"
+URL_RECEPTOR = "https://k1o7miv8qtzqc6-8000.proxy.runpod.net"
 
 TOKEN_RECEPTOR = os.getenv(
     "GERIAPP_FRAME_TOKEN",

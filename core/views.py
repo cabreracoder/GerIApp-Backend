@@ -38,6 +38,9 @@ from django.utils import timezone
 from django.db import transaction,IntegrityError
 from zoneinfo import ZoneInfo
 
+
+from rest_framework import serializers
+
 from .models import (
     EventosIa,
     Notificaciones,
@@ -7591,6 +7594,7 @@ def obtener_token_livekit(request):
     )
 
 
+
 class SolicitudCitaViewSet(
     mixins.CreateModelMixin,
     mixins.ListModelMixin,
@@ -7606,7 +7610,6 @@ class SolicitudCitaViewSet(
 
     serializer_class = SolicitudCitaSerializer
 
-    # Permite el acceso de n8n y de la aplicación GerIApp.
     authentication_classes = [
         N8NApiKeyAuthentication,
         GeriAppTokenAuthentication
@@ -7620,46 +7623,202 @@ class SolicitudCitaViewSet(
 
         return SolicitudCitaSerializer
 
+    def _respuesta_solicitud_existente(self, solicitud):
+        serializer = self.get_serializer(solicitud)
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK
+        )
+
     def create(self, request, *args, **kwargs):
+
         message_sid = request.data.get('id_mensaje_whatsapp')
 
-        # Comprobar si Twilio ya envió este mismo mensaje.
-        if message_sid:
-            solicitud_existente = self.get_queryset().filter(
-                id_mensaje_whatsapp=message_sid
-            ).first()
-
-            if solicitud_existente:
-                serializer = self.get_serializer(solicitud_existente)
-
-                return Response(
-                    serializer.data,
-                    status=status.HTTP_200_OK
-                )
-
-        # Crear la solicitud evitando duplicados por peticiones simultáneas.
         try:
             with transaction.atomic():
-                return super().create(request, *args, **kwargs)
+
+                # Evitar duplicar una solicitud por reintentos de WhatsApp
+                if message_sid:
+                    solicitud_existente = (
+                        self.get_queryset()
+                        .select_for_update()
+                        .filter(id_mensaje_whatsapp=message_sid)
+                        .first()
+                    )
+
+                    if solicitud_existente:
+                        if solicitud_existente.id_cita:
+                            return self._respuesta_solicitud_existente(
+                                solicitud_existente
+                            )
+
+                        return Response(
+                            {
+                                'error': (
+                                    'Ya existe una solicitud con este '
+                                    'mensaje, pero todavía no tiene '
+                                    'una cita asociada.'
+                                ),
+                                'id_solicitud': str(
+                                    solicitud_existente.id_solicitud
+                                ),
+                                'estado': solicitud_existente.estado
+                            },
+                            status=status.HTTP_409_CONFLICT
+                        )
+
+                # Validar y crear la solicitud
+                serializer = self.get_serializer(data=request.data)
+                serializer.is_valid(raise_exception=True)
+
+                solicitud = serializer.save()
+
+                # Obtener los datos de la cita confirmada
+                fecha = solicitud.fecha
+                hora = solicitud.hora
+
+                if not fecha or not hora:
+                    raise serializers.ValidationError({
+                        'cita': (
+                            'La fecha y la hora son obligatorias '
+                            'para registrar la cita.'
+                        )
+                    })
+
+                fecha_texto = fecha.strftime('%Y-%m-%d')
+                hora_texto = hora.strftime('%H:%M')
+
+                # Construir el lugar de atención
+                componentes_lugar = [
+                    solicitud.ips,
+                    solicitud.direccion,
+                    solicitud.consultorio
+                ]
+
+                lugar = ', '.join(
+                    str(componente).strip()
+                    for componente in componentes_lugar
+                    if componente and str(componente).strip()
+                )
+
+                # Construir las observaciones
+                componentes_observaciones = [
+                    (
+                        f"Profesional: {solicitud.profesional}"
+                        if solicitud.profesional else None
+                    ),
+                    (
+                        f"Número de cita EPS: "
+                        f"{solicitud.numero_cita_eps}"
+                        if solicitud.numero_cita_eps else None
+                    ),
+                    (
+                        f"Tipo de atención: {solicitud.tipo_atencion}"
+                        if solicitud.tipo_atencion else None
+                    )
+                ]
+
+                observaciones = ' | '.join(
+                    componente
+                    for componente in componentes_observaciones
+                    if componente
+                )
+
+                # Generar un identificador único para GerIApp
+                id_cita = f'CITA-{uuid.uuid4()}'
+
+                ahora = timezone.now()
+
+                # Crear la cita.
+                cita = Citas.objects.create(
+                    id_cita=id_cita,
+                    fecha=fecha_texto,
+                    hora=hora_texto,
+                    lugar=lugar,
+                    motivo=solicitud.especialidad,
+                    estado='Programada',
+                    observaciones=observaciones,
+                    fecha_registro=ahora.isoformat(),
+                    id_paciente=solicitud.id_paciente,
+                    id_usuario=None
+                )
+
+                # Calcular el recordatorio dos horas antes
+                fecha_hora_cita = datetime.combine(
+                    fecha,
+                    hora
+                )
+
+                fecha_programada = fecha_hora_cita - timedelta(
+                    hours=2
+                )
+
+                fecha_programada = timezone.make_aware(
+                    fecha_programada,
+                    timezone.get_current_timezone()
+                )
+
+                # Crear el recordatorio
+                RecordatorioCita.objects.create(
+                    id_cita=cita,
+                    fecha_programada=fecha_programada,
+                    estado='PENDIENTE'
+                )
+
+                # Relacionar la solicitud con la cita
+                solicitud.id_cita = cita
+                solicitud.estado = 'CITA_CONFIRMADA'
+                solicitud.fecha_actualizacion = ahora
+
+                solicitud.save(
+                    update_fields=[
+                        'id_cita',
+                        'estado',
+                        'fecha_actualizacion'
+                    ]
+                )
+
+                # Responder a n8n
+                respuesta = self.get_serializer(solicitud)
+
+                return Response(
+                    {
+                        'mensaje': (
+                            'La cita fue registrada correctamente.'
+                        ),
+                        'id_solicitud': str(
+                            solicitud.id_solicitud
+                        ),
+                        'id_cita': cita.id_cita,
+                        'estado': solicitud.estado,
+                        'cita': {
+                            'fecha': cita.fecha,
+                            'hora': cita.hora,
+                            'lugar': cita.lugar,
+                            'motivo': cita.motivo
+                        },
+                        'solicitud': respuesta.data
+                    },
+                    status=status.HTTP_201_CREATED
+                )
 
         except IntegrityError:
-            # Si otra petición creó el mismo MessageSid simultáneamente,
-            # recuperar la solicitud que ya existe.
+
+            # Recuperar la solicitud si otra petición
+            # registró simultáneamente el mismo mensaje
             if message_sid:
                 solicitud_existente = self.get_queryset().filter(
                     id_mensaje_whatsapp=message_sid
                 ).first()
 
                 if solicitud_existente:
-                    serializer = self.get_serializer(solicitud_existente)
-
-                    return Response(
-                        serializer.data,
-                        status=status.HTTP_200_OK
-                    )
+                    if solicitud_existente.id_cita:
+                        return self._respuesta_solicitud_existente(
+                            solicitud_existente
+                        )
 
             raise
-
 
 
 class ProcesarRecordatoriosCitaView(APIView):

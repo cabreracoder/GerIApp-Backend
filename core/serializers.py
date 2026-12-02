@@ -1226,12 +1226,12 @@ class SolicitudCitaSerializer(serializers.ModelSerializer):
 
     # Número desde el cual el familiar escribe por WhatsApp.
     telefono_remitente = serializers.RegexField(
-    regex=r'^(?:57)?\d{10}$',
-    write_only=True,
-    error_messages={
-        'invalid': 'El teléfono debe contener 10 dígitos colombianos.'
-    }
-)
+        regex=r'^(?:57)?\d{10}$',
+        write_only=True,
+        error_messages={
+            'invalid': 'El teléfono debe contener 10 dígitos colombianos.'
+        }
+    )
 
     # Documento del paciente que el familiar desea validar.
     numero_documento_paciente = serializers.CharField(
@@ -1264,18 +1264,30 @@ class SolicitudCitaSerializer(serializers.ModelSerializer):
         }
 
     def validate(self, attrs):
-        documento = attrs.get('numero_documento_paciente', '').strip()
-        telefono = str(attrs.get('telefono_remitente') or '').strip()
 
+        # ==================================================
+        #  VALIDAR IDENTIDAD DEL FAMILIAR Y DEL PACIENTE
+        # ==================================================
+
+        documento = attrs.get(
+            'numero_documento_paciente', ''
+        ).strip()
+
+        telefono = str(
+            attrs.get('telefono_remitente') or ''
+        ).strip()
+
+        # Normalizar el teléfono.
         telefono = re.sub(r'\D', '', telefono)
 
+        # Eliminar prefijo internacional de Colombia.
         if len(telefono) == 12 and telefono.startswith('57'):
             telefono = telefono[2:]
 
-        attrs['telefono_remitente'] = telefono    
+        attrs['telefono_remitente'] = telefono
 
-        # Buscar el familiar por teléfono y verificar la cédula
-        # del paciente relacionado con ese familiar.
+        # Buscar el familiar por teléfono y verificar
+        # el documento del paciente relacionado.
         familiares = FamiliarResponsable.objects.filter(
             Q(telefono_uno=telefono) |
             Q(telefono_dos=telefono),
@@ -1307,14 +1319,41 @@ class SolicitudCitaSerializer(serializers.ModelSerializer):
 
         familiar = familiares.first()
 
-        # La relación se obtiene directamente de la base de datos.
-        # No se confía en los identificadores enviados por n8n.
+        # Obtener las relaciones directamente de la base de datos.
+        # No se confía en identificadores enviados por n8n.
         attrs['id_familiar_responsable'] = familiar
         attrs['id_paciente'] = familiar.id_paciente
+
+        # ==================================================
+        #  VALIDAR DATOS DE LA CITA ASIGNADA POR LA EPS
+        # ==================================================
+
+        fecha = attrs.get('fecha')
+        hora = attrs.get('hora')
+        ips = attrs.get('ips')
+
+        if not fecha:
+            raise serializers.ValidationError({
+                'fecha': 'La fecha de la cita es obligatoria.'
+            })
+
+        if not hora:
+            raise serializers.ValidationError({
+                'hora': 'La hora de la cita es obligatoria.'
+            })
+
+        if not ips or not str(ips).strip():
+            raise serializers.ValidationError({
+                'ips': (
+                    'La IPS donde fue asignada la cita '
+                    'es obligatoria.'
+                )
+            })
 
         return attrs
 
     def create(self, validated_data):
+
         # Estos campos solo se utilizan para validar la identidad.
         validated_data.pop('telefono_remitente', None)
         validated_data.pop('numero_documento_paciente', None)

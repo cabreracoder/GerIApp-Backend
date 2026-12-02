@@ -1257,6 +1257,59 @@ class SolicitudCita(models.Model):
         max_length=150
     )
 
+    # Información de la cita ya asignada por la EPS.
+    numero_cita_eps = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True
+    )
+
+    paciente_nombre = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    fecha = models.DateField(
+        blank=True,
+        null=True
+    )
+
+    hora = models.TimeField(
+        blank=True,
+        null=True
+    )
+
+    ips = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    direccion = models.CharField(
+        max_length=250,
+        blank=True,
+        null=True
+    )
+
+    consultorio = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True
+    )
+
+    profesional = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True
+    )
+
+    tipo_atencion = models.CharField(
+        max_length=150,
+        blank=True,
+        null=True
+    )
+
     motivo = models.TextField(
         blank=True,
         null=True

@@ -5218,9 +5218,29 @@ class NotificacionDestinatarioViewSet(
 
         return response
 
+#citas
+
 class CitasViewSet(viewsets.ModelViewSet):
     queryset = Citas.objects.all()
     serializer_class = CitasSerializer
+
+    @transaction.atomic
+    def destroy(self, request, *args, **kwargs):
+        # Obtener la cita que se desea eliminar.
+        cita = self.get_object()
+
+        # Eliminar primero el recordatorio asociado.
+        RecordatorioCita.objects.filter(
+            id_cita_id=cita.id_cita
+        ).delete()
+
+        # Eliminar la cita después de eliminar su recordatorio.
+        cita.delete()
+
+        return Response(
+            status=status.HTTP_204_NO_CONTENT
+        )
+
 
 
 # ============================================================

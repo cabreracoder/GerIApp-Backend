@@ -19,10 +19,33 @@ const WEBHOOK_N8N = process.env.BUILDERBOT_N8N_WEBHOOK_URL
 const API_KEY_N8N = process.env.BUILDERBOT_N8N_API_KEY
 
 /**
- * Envía el mensaje recibido a n8n
- * y devuelve la respuesta al familiar.
+ * Obtiene una extensión a partir del MIME type.
  */
-const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
+const obtenerExtension = (mimeType: string): string => {
+    const extensiones: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'application/pdf': 'pdf',
+        'video/mp4': 'mp4',
+        'video/3gpp': '3gp'
+    }
+
+    return extensiones[mimeType.toLowerCase()] || 'bin'
+}
+
+/**
+ * Envía el mensaje recibido a n8n.
+ *
+ * Texto: JSON.
+ * Imágenes, videos y documentos: multipart/form-data.
+ */
+const enviarMensajeAN8N = async (
+    ctx: any,
+    { flowDynamic, provider }: any
+) => {
     try {
         if (!WEBHOOK_N8N || !API_KEY_N8N) {
             throw new Error('Faltan las variables de conexión con n8n.')
@@ -35,6 +58,7 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
             ctx.fileData?.url ||
             ctx.raw?.image?.url ||
             ctx.raw?.document?.url ||
+            ctx.raw?.video?.url ||
             null
 
         const payload = {
@@ -46,6 +70,7 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
                     ctx.caption ||
                     ctx.raw?.image?.caption ||
                     ctx.raw?.document?.caption ||
+                    ctx.raw?.video?.caption ||
                     ''
                 ),
 
@@ -68,44 +93,154 @@ const enviarMensajeAN8N = async (ctx: any, { flowDynamic }: any) => {
             nombre_archivo:
                 ctx.fileData?.filename ||
                 ctx.raw?.document?.filename ||
+                ctx.raw?.document?.file_name ||
                 null,
 
             mime_type:
                 ctx.fileData?.mime_type ||
                 ctx.raw?.image?.mime_type ||
                 ctx.raw?.document?.mime_type ||
+                ctx.raw?.video?.mime_type ||
                 null,
 
             media_id:
                 ctx.fileData?.id ||
                 ctx.raw?.image?.id ||
                 ctx.raw?.document?.id ||
+                ctx.raw?.video?.id ||
                 null
         }
 
         if (!payload.telefono_remitente || !payload.message_id) {
-            throw new Error('El mensaje no contiene teléfono o identificador.')
+            throw new Error(
+                'El mensaje no contiene teléfono o identificador.'
+            )
         }
 
-        console.log('Enviando mensaje a n8n:', {
-            tipo: payload.tipo_mensaje,
-            telefono: payload.telefono_remitente,
-            message_id: payload.message_id,
-            tiene_media: Boolean(payload.url_media)
-        })
+        const esArchivo = tipo !== 'text'
 
-        const response = await fetch(WEBHOOK_N8N, {
-            method: 'POST',
+        let response: Response
 
-            headers: {
-                'Content-Type': 'application/json',
-                'X-BUILDERBOT-API-KEY': API_KEY_N8N
-            },
+        // -----------------------------------------
+        // MENSAJES DE TEXTO: MANTENER JSON ACTUAL
+        // -----------------------------------------
 
-            body: JSON.stringify(payload),
+        if (!esArchivo) {
 
-            signal: AbortSignal.timeout(60000)
-        })
+            console.log('Enviando mensaje de texto a n8n:', {
+                telefono: payload.telefono_remitente,
+                message_id: payload.message_id
+            })
+
+            response = await fetch(WEBHOOK_N8N, {
+                method: 'POST',
+
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-BUILDERBOT-API-KEY': API_KEY_N8N
+                },
+
+                body: JSON.stringify(payload),
+
+                signal: AbortSignal.timeout(60000)
+            })
+
+        } else {
+
+            // -----------------------------------------
+            // IMÁGENES, VIDEOS Y DOCUMENTOS
+            // -----------------------------------------
+
+            if (!urlMedia) {
+                throw new Error(
+                    'El mensaje contiene un archivo, pero no tiene una URL multimedia.'
+                )
+            }
+
+            console.log('Descargando archivo desde MetaProvider:', {
+                tipo,
+                message_id: payload.message_id,
+                mime_type: payload.mime_type
+            })
+
+            // MetaProvider necesita la URL en ctx.url o ctx.fileData.url.
+            const contextoArchivo = {
+                ...ctx,
+                url: urlMedia
+            }
+
+            const buffer = await provider.saveBuffer(contextoArchivo)
+
+            if (!buffer || buffer.length === 0) {
+                throw new Error(
+                    'MetaProvider no pudo descargar el archivo o devolvió un archivo vacío.'
+                )
+            }
+
+            const mimeType = String(
+                payload.mime_type ||
+                (tipo === 'document' ? 'application/pdf' : 'application/octet-stream')
+            )
+
+            const extension = obtenerExtension(mimeType)
+
+            const nombreArchivo = String(
+                payload.nombre_archivo ||
+                `geriapp-${payload.message_id}.${extension}`
+            ).replace(/[\\/:*?"<>|]/g, '_')
+
+            // Construir el formulario multipart.
+            const formData = new FormData()
+
+            // Enviar los metadatos como campos de texto.
+            for (const [key, value] of Object.entries(payload)) {
+                formData.append(
+                    key,
+                    value === null || value === undefined
+                        ? ''
+                        : String(value)
+                )
+            }
+
+            // Convertir el Buffer a un Blob compatible con FormData.
+            const archivoBlob = new Blob(
+                [Uint8Array.from(buffer)],
+                { type: mimeType }
+            )
+
+            // Debe coincidir con Field Name for Binary Data en n8n.
+            formData.append(
+                'archivo',
+                archivoBlob,
+                nombreArchivo
+            )
+
+            console.log('Enviando archivo binario a n8n:', {
+                telefono: payload.telefono_remitente,
+                message_id: payload.message_id,
+                nombre_archivo: nombreArchivo,
+                mime_type: mimeType,
+                tamanio_bytes: buffer.length
+            })
+
+            response = await fetch(WEBHOOK_N8N, {
+                method: 'POST',
+
+                headers: {
+                    'X-BUILDERBOT-API-KEY': API_KEY_N8N
+                },
+
+                // No establecer Content-Type manualmente.
+                // fetch agrega automáticamente el boundary multipart.
+                body: formData,
+
+                signal: AbortSignal.timeout(120000)
+            })
+        }
+
+        // -----------------------------------------
+        // PROCESAR RESPUESTA DE N8N
+        // -----------------------------------------
 
         const responseText = await response.text()
 
@@ -175,21 +310,18 @@ const documentFlow = addKeyword<Provider, Database>(EVENTS.DOCUMENT)
  */
 const main = async () => {
 
-    // Validar variables de conexión con n8n.
     if (!WEBHOOK_N8N || !API_KEY_N8N) {
         throw new Error(
             'Configura BUILDERBOT_N8N_WEBHOOK_URL y BUILDERBOT_N8N_API_KEY en el .env.'
         )
     }
 
-    // Crear flujos.
     const adapterFlow = createFlow([
         welcomeFlow,
         mediaFlow,
         documentFlow
     ])
 
-    // Verificar variables de entorno.
     console.log('Variables de WhatsApp:', {
         token: Boolean(process.env.jwtToken),
         numberId: Boolean(process.env.numberId),
@@ -198,7 +330,6 @@ const main = async () => {
         apiKeyN8N: Boolean(API_KEY_N8N)
     })
 
-    // Crear proveedor de WhatsApp.
     const adapterProvider = createProvider(Provider, {
         jwtToken: process.env.jwtToken,
         numberId: process.env.numberId,
@@ -207,15 +338,13 @@ const main = async () => {
     })
 
     console.log('Configuración del proveedor Meta:', {
-    jwtToken: Boolean(process.env.jwtToken),
-    numberId: Boolean(process.env.numberId),
-    verifyToken: Boolean(process.env.verifyToken)
+        jwtToken: Boolean(process.env.jwtToken),
+        numberId: Boolean(process.env.numberId),
+        verifyToken: Boolean(process.env.verifyToken)
     })
 
-    // Crear base de datos en memoria.
     const adapterDB = new Database()
 
-    // Inicializar bot.
     const { handleCtx, httpServer } = await createBot({
         flow: adapterFlow,
         provider: adapterProvider,
@@ -397,11 +526,7 @@ const main = async () => {
     console.log(`Servidor BuilderBot iniciado en puerto ${PORT}`)
 }
 
-// -----------------------------------------
-// EJECUTAR APLICACIÓN
-// -----------------------------------------
-
 main().catch(error => {
     console.error('Error iniciando BuilderBot:', error)
     process.exit(1)
-}) 
+})

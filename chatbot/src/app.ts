@@ -1,4 +1,3 @@
-
 import {
     createBot,
     createProvider,
@@ -116,6 +115,18 @@ const enviarMensajeAN8N = async (
                 'El mensaje no contiene teléfono o identificador.'
             )
         }
+
+        console.log('========== DATOS DEL MENSAJE RECIBIDO ==========')
+
+        console.log('ctx.from:', ctx.from)
+        console.log('ctx.body:', ctx.body)
+        console.log('ctx.type:', ctx.type)
+
+        console.log('Número remitente enviado a n8n:', payload.telefono_remitente)
+
+        console.log('ID del mensaje:', payload.message_id)
+
+        console.log('================================================')
 
         const esArchivo = tipo !== 'text'
 
